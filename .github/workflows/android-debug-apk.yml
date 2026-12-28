@@ -52,25 +52,33 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project directory: $PROJECT_DIR"
 
-      - name: Align Java target with Kotlin 17
+      - name: Fix Java 17 compile target
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import os
 
-          root = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"]
-          changed = 0
+          gradle_file = Path("extracted/CardScanner_v1.7.0_work/app/build.gradle")
+          if not gradle_file.is_file():
+              matches = list(Path("extracted").glob("*/app/build.gradle"))
+              if len(matches) != 1:
+                  raise SystemExit("Cannot uniquely locate app/build.gradle")
+              gradle_file = matches[0]
 
-          for path in root.rglob("*"):
-              if path.is_file() and path.name in ("build.gradle", "build.gradle.kts"):
-                  content = path.read_text(encoding="utf-8")
-                  updated = content.replace("VERSION_1_8", "VERSION_17")
-                  if updated != content:
-                      path.write_text(updated, encoding="utf-8")
-                      print(f"Updated Java target: {path}")
-                      changed += 1
+          content = gradle_file.read_text()
+          if "sourceCompatibility JavaVersion.VERSION_17" not in content:
+              marker = "android {\n"
+              if content.count(marker) != 1:
+                  raise SystemExit("Cannot uniquely locate android block")
+              java_config = """android {
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          """
+              content = content.replace(marker, java_config, 1)
+              gradle_file.write_text(content)
 
-          print(f"Gradle files updated: {changed}")
+          print("Java 17 compile target configured:", gradle_file)
           PY
 
       - name: Build Android APK
