@@ -52,6 +52,27 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project directory: $PROJECT_DIR"
 
+      - name: Align Java target with Kotlin 17
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+
+          root = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["PROJECT_DIR"]
+          changed = 0
+
+          for path in root.rglob("*"):
+              if path.is_file() and path.name in ("build.gradle", "build.gradle.kts"):
+                  content = path.read_text(encoding="utf-8")
+                  updated = content.replace("VERSION_1_8", "VERSION_17")
+                  if updated != content:
+                      path.write_text(updated, encoding="utf-8")
+                      print(f"Updated Java target: {path}")
+                      changed += 1
+
+          print(f"Gradle files updated: {changed}")
+          PY
+
       - name: Build Android APK
         run: |
           cd "$PROJECT_DIR"
