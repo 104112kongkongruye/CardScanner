@@ -5,10 +5,9 @@ on:
   push:
     branches:
       - main
-      - master
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -20,7 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -46,11 +45,13 @@ jobs:
           mkdir -p extracted
           ZIP_FILE=$(find . -maxdepth 1 -type f -name 'CardScanner*.zip' | head -n 1)
           test -n "$ZIP_FILE"
+          echo "Found zip: $ZIP_FILE"
           unzip -q "$ZIP_FILE" -d extracted
           PROJECT_DIR=$(find extracted -name settings.gradle -printf '%h\n' | head -n 1)
           test -n "$PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project directory: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
       - name: Fix Java 17 compile target
         run: |
@@ -81,15 +82,73 @@ jobs:
           print("Java 17 compile target configured:", gradle_file)
           PY
 
+      - name: Show SDK config (diagnostic)
+        run: |
+          cd "$PROJECT_DIR"
+          grep -RIn --include=build.gradle -E 'compileSdk|minSdk|targetSdk|abiFilters|signingConfig' . || true
+
       - name: Build Android APK
         run: |
           cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug
+          chmod +x ./gradlew 2>/dev/null || true
+          if [ -x ./gradlew ]; then
+            ./gradlew --no-daemon assembleDebug --stacktrace
+          else
+            gradle --no-daemon assembleDebug --stacktrace
+          fi
+
+      - name: Verify APK
+        run: |
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -name '*.apk' | head -n 1)
+          test -n "$APK"
+          SIZE=$(stat -c %s "$APK")
+          echo "APK=$APK"
+          echo "SIZE_BYTES=$SIZE"
+          test "$SIZE" -gt 2000000 || { echo "ERROR: APK too small, likely broken"; exit 1; }
+
+          echo "--- ZIP integrity ---"
+          unzip -t "$APK"
+
+          echo "--- Key entries ---"
+          unzip -l "$APK" | grep -E 'AndroidManifest.xml|classes.dex|resources.arsc|META-INF/'
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/' || echo "WARN: no arm64-v8a native lib"
+          unzip -l "$APK" | grep -iE '\.onnx|\.tflite|assets/' || echo "WARN: no model asset found in APK"
+
+          echo "--- Badging ---"
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | head -n 1)
+          "$AAPT" dump badging "$APK" | grep -E 'package:|sdkVersion|targetSdkVersion|native-code|application-label'
+
+          echo "--- Signature ---"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | head -n 1)
+          "$APKSIGNER" verify --verbose "$APK"
+
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "APK_SHA256=$SHA"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$SHA" >> "$GITHUB_ENV"
+
+          {
+            echo "## Build result"
+            echo "- APK: \`$(basename "$APK")\`"
+            echo "- Size: $SIZE bytes"
+            echo "- SHA256: \`$SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CardScanner-debug-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.APK_PATH }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish as Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.7.0-test-${{ github.run_number }}
+          name: CardScanner test build #${{ github.run_number }}
+          files: ${{ env.APK_PATH }}
+          body: |
+            CardScanner debug build (CI run #${{ github.run_number }})
+            SHA256: `${{ env.APK_SHA256 }}`
+            直接下载 app-debug.apk 安装，无需登录、不会过期。
